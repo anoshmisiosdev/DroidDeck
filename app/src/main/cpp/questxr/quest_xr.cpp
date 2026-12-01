@@ -115,7 +115,7 @@ private:
     XrSpaceLocation handLocations_[2]{{XR_TYPE_SPACE_LOCATION}, {XR_TYPE_SPACE_LOCATION}};
     bool handActive_[2]{};
     bool running_ = false, exit_ = false, quitRequested_ = false;
-    bool guestAttached_ = false, verifyPixels_ = false;
+    bool guestAttached_ = false, verifyPixels_ = false, cpuFrames_ = false;
     XrFrameReceiver receiver_;
     QuestGpuFrames gpuFrames_;
     DroidDeckXrFrameHeader sourceHeader_{};
@@ -240,6 +240,9 @@ private:
         jstring extra = env_->NewStringUTF("frame_verify");
         verifyPixels_ = env_->CallBooleanMethod(intent, getBoolean, extra, JNI_FALSE);
         env_->DeleteLocalRef(extra);
+        extra = env_->NewStringUTF("frame_cpu");
+        cpuFrames_ = env_->CallBooleanMethod(intent, getBoolean, extra, JNI_FALSE);
+        env_->DeleteLocalRef(extra);
         activeCallback_ = env_->GetMethodID(activityClass, "onXrActive", "(Z)V");
         frameCallback_ = env_->GetMethodID(activityClass, "onXrFrame", "(J)V");
         statusCallback_ = env_->GetMethodID(activityClass, "onXrStatus", "()I");
@@ -331,8 +334,11 @@ private:
         {
             std::string filename = std::string(app_->activity->internalDataPath) + "/.wayland-rt/" DROIDDECK_XR_FRAME_SOCKET;
             if (!receiver_.Start(filename)) throw std::runtime_error("XR frame receiver unavailable");
-            bool gpu = !verifyPixels_ && gpuFrames_.Start(std::string(app_->activity->internalDataPath) + "/.wayland-rt/" DROIDDECK_XR_GPU_SOCKET, display_);
-            __android_log_print(ANDROID_LOG_INFO, "DroidDeckXR", "GPU frame channel available=%d", gpu);
+            // Quest 2 (Adreno 650): the GPU channel delivers every frame but the headset shows only black, while
+            // the CPU channel shows SteamVR correctly (verified with frame_verify), so Quest 2 stays on the CPU channel.
+            bool gpu = !verifyPixels_ && !cpuFrames_ && gpuFrames_.Start(std::string(app_->activity->internalDataPath) + "/.wayland-rt/" DROIDDECK_XR_GPU_SOCKET, display_);
+            __android_log_print(ANDROID_LOG_INFO, "DroidDeckXR", "GPU frame channel available=%d%s", gpu,
+                                cpuFrames_ ? " (CPU channel requested)" : "");
         }
         health();
     }

@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import com.droiddeck.launcher.gpu.SteamVr
+import com.droiddeck.launcher.session.QuestExperimental
 import com.droiddeck.launcher.session.SessionService
 import com.droiddeck.launcher.session.SessionState
 import com.droiddeck.launcher.wayland.CompositorHost
@@ -18,6 +19,9 @@ class QuestXrActivity : NativeActivity() {
     private var sessionId: String? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         sessionId = SessionState.sessionId
+        // Quest 2's GPU frame channel shows a black headset (#1470); the CPU channel displays SteamVR.
+        // An explicit frame_cpu extra (true or false) overrides this, for testing the GPU channel on Quest 2.
+        if (QuestExperimental.isQuest2() && !intent.hasExtra(EXTRA_FRAME_CPU)) intent.putExtra(EXTRA_FRAME_CPU, true)
         SessionService.setXrActivityVisible(this, true)
         super.onCreate(savedInstanceState)
     }
@@ -112,6 +116,7 @@ class QuestXrActivity : NativeActivity() {
     }
 
     companion object {
+        const val EXTRA_FRAME_CPU = "frame_cpu"
         private val steamVrLock = Any()
         private var steamVrOwner: QuestXrActivity? = null
     }
