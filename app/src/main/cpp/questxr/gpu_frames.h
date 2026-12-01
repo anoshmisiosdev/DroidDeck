@@ -3,6 +3,8 @@
 #include <GLES3/gl31.h>
 #include <GLES2/gl2ext.h>
 #include <android/hardware_buffer.h>
+#include <android/log.h>
+#include <algorithm>
 #include "xr_gpu_channel.h"
 
 class QuestGpuFrames {
@@ -89,6 +91,7 @@ public:
         glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
         glFinish();
         if (glGetError() != GL_NO_ERROR) { rejected_++; Disconnect(); return false; }
+        if (received_ < 3 || received_ % 72 == 0) Probe(frame.slot, frame.header.frame_id);
         if (!xr_gpu_send(peer_, &frame.header.frame_id, sizeof(frame.header.frame_id))) Disconnect();
         received_++;
         header = frame.header;
@@ -123,6 +126,46 @@ private:
     PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC client_{};
     PFNGLTEXTUREVIEWOESPROC view_{};
 
+    // Diagnostic for #1470: counts non-zero bytes in the shared buffer Linux wrote (rows across the frame)
+    // and in the texture the compute pass produced, to show which stage loses the picture.
+    void Probe(uint32_t slot, uint64_t frameId) {
+        constexpr GLsizeiptr kRow = 4096;
+        const uint64_t bytes = uint64_t(width_) * height_ * 4;
+        GLuint staging{}; glGenBuffers(1, &staging);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, staging);
+        glBufferData(GL_COPY_WRITE_BUFFER, kRow * 8, nullptr, GL_STREAM_READ);
+        glBindBuffer(GL_COPY_READ_BUFFER, buffers_[slot]);
+        for (int i = 0; i < 8; i++) {
+            GLintptr offset = static_cast<GLintptr>((bytes - kRow) * (2 * i + 1) / 16) & ~GLintptr(3);
+            glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, offset, kRow * i, kRow);
+        }
+        unsigned bufferNonzero = 0, bufferMax = 0;
+        if (auto *data = static_cast<const unsigned char *>(glMapBufferRange(GL_COPY_WRITE_BUFFER, 0, kRow * 8, GL_MAP_READ_BIT))) {
+            for (GLsizeiptr i = 0; i < kRow * 8; i++) { bufferNonzero += data[i] != 0; bufferMax = std::max<unsigned>(bufferMax, data[i]); }
+            glUnmapBuffer(GL_COPY_WRITE_BUFFER);
+        }
+        GLenum copyError = glGetError();
+        glBindBuffer(GL_COPY_READ_BUFFER, 0); glBindBuffer(GL_COPY_WRITE_BUFFER, 0); glDeleteBuffers(1, &staging);
+        GLuint framebuffer{}; glGenFramebuffers(1, &framebuffer);
+        GLint previous{}; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, raw_, 0);
+        unsigned textureNonzero = 0, textureMax = 0;
+        GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (status == GL_FRAMEBUFFER_COMPLETE) {
+            std::array<unsigned char, 64 * 64 * 4> pixels{};
+            for (int i = 0; i < 4; i++) {
+                glReadPixels(width_ * (2 * i + 1) / 8 - 32, height_ / 2 - 32, 64, 64, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+                for (unsigned char value : pixels) { textureNonzero += value != 0; textureMax = std::max<unsigned>(textureMax, value); }
+            }
+        }
+        GLenum readError = glGetError();
+        glBindFramebuffer(GL_FRAMEBUFFER, previous); glDeleteFramebuffers(1, &framebuffer);
+        __android_log_print(ANDROID_LOG_INFO, "DroidDeckXR",
+            "gpu probe frame=%llu slot=%u buffer nonzero=%u/%u max=%u err=0x%x | texture nonzero=%u/%u max=%u fb=0x%x err=0x%x",
+            (unsigned long long)frameId, slot, bufferNonzero, unsigned(kRow * 8), bufferMax, copyError,
+            textureNonzero, 4u * 64 * 64 * 4, textureMax, status, readError);
+    }
     void Disconnect() { if (peer_ >= 0) close(peer_); peer_ = -1; configured_ = false; lastFrame_ = 0; }
     void DropPool() {
         if (buffers_[0]) glFinish();
